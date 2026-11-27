@@ -1,0 +1,12 @@
+{
+  "name": "pr-review-loop",
+  "version": "0.1.0",
+  "description": "Review-and-fix loop with fresh reviewer subagents, commit cleanup, Draft PR creation, and CI fixes.",
+  "author": {
+    "name": "morishin",
+    "url": "https://github.com/morishin"
+  },
+  "repository": "https://github.com/morishin/agent-skills",
+  "license": "MIT",
+  "skills": "./skills/"
+}
