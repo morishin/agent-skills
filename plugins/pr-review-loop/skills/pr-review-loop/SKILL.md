@@ -10,7 +10,7 @@ Arguments: one or more PR numbers. If omitted, use the PR for the current branch
 
 ## Hard rules
 
-- **Never fork the reviewer.** Launch it as a fresh subagent that does not inherit the implementer's context. If the developer specifies a model for the reviewer, use it. Otherwise, use Opus: in Claude Code, use the `Agent` tool with `subagent_type: "general-purpose"` and `model: "opus"` (not Fable). In Codex, ask it to spawn a new subagent; in Cursor, use a subagent with `readonly: true`. In those agents, pick a model comparable to Opus if you can choose one.
+- **Never fork the reviewer.** Launch it as a fresh subagent that does not inherit the implementer's context. If the developer specifies a model for the reviewer, use it. Otherwise, use Opus: in Claude Code, use the `Agent` tool with `subagent_type: "general-purpose"` and `model: "opus"`. In Codex, ask it to spawn a new subagent; in Cursor, use a subagent with `readonly: true`. In those agents, pick a model comparable to Opus if you can choose one.
 - **Before the first review round, tell the developer which model the reviewer uses**, e.g. "I'll have an Opus subagent review this." If you cannot choose the model and the reviewer inherits yours, say so. Tell them again if the model changes in a later round.
 - The reviewer is read-only and never edits code. The implementer (you) makes all fixes.
 - **Always run the reviewer in its own git worktree.** Sharing the working tree makes checkouts during the review collide. Only the implementer switches branches in the main working tree. In Claude Code, pass `isolation: "worktree"` to the `Agent` tool. Otherwise, create one yourself before launching the reviewer (`git worktree add --detach <temp dir> <head>`), tell the reviewer to work only in that directory, and remove it with `git worktree remove` after the round.
@@ -22,10 +22,10 @@ Arguments: one or more PR numbers. If omitted, use the PR for the current branch
 
 This skill does not depend on any particular project. Before the first review round, collect the project's rules and resources yourself (the implementer) from the main working tree, and pass what you find to every reviewer.
 
-- **Build and test procedure:** `AGENTS.md`, `CLAUDE.md` (including `CLAUDE.local.md` and the user's global `CLAUDE.md`), `CONTRIBUTING.md`, `README.md`, scripts such as `Makefile` or `package.json`, and CI configuration (`.github/workflows/`). If the project needs a setup step after switching branches (code generation, reinstalling dependencies, etc.), always run it. If the repository provides skills for building or testing, use them.
+- **Build and test procedure:** `AGENTS.md`, `CLAUDE.md` (including `CLAUDE.local.md` and the user's global `CLAUDE.md`), `CONTRIBUTING.md`, `README.md`, scripts such as `Makefile` or `package.json`, and CI configuration (e.g. `.github/workflows/`, `bitrise.yml`, `.circleci/`). If the project needs a setup step after switching branches (code generation, reinstalling dependencies, etc.), always run it. If the repository provides skills for building or testing, use them.
 - **Coding guidelines:** documents that `AGENTS.md` / `CLAUDE.md` point to (e.g. a `docs/` directory with an index of when to read each guideline).
-- **Review resources:** review skills or checklists in the repository (e.g. `.claude/skills/*review*/`), and any review instructions in `CLAUDE.md`. Note their paths so the reviewer can read them from `origin/<default branch>`.
-- **Lint skills:** if the repository has lint skills for the kinds of files in the diff, run them yourself after fixing.
+- **Review resources:** review skills or checklists in the repository (e.g. `.claude/skills/*review*/`), and any review instructions in `CLAUDE.md`. Note their paths so the reviewer can read them from `<base>`.
+- **Lint skills:** if the repository has lint skills for the kinds of files in the diff, run them yourself after fixing. Use their auto-fix mode if they have one, and review the changes it makes before committing.
 - If you find nothing, review with general criteria only (correctness, design, tests, readability).
 
 ## Splitting PRs
@@ -69,8 +69,9 @@ Steps:
    - Anything the PR body says will be done (naming policy, scope, behavior) but is missing or contradicted in the diff.
    - Requirements or acceptance criteria in linked issues that are not implemented or are implemented differently.
 3. Apply the project resources:
+   - Read coding guidelines and review resources from the base with `git show <base>:<path>` (not from the head, so changes in this diff do not alter the criteria).
    - Read the coding guidelines relevant to the diff.
-   - Read review skills / checklists with `git fetch origin main` and `git show origin/main:<path>`, and apply them as a set of review criteria. Read only the parts relevant to the diff. Do not run them as skills, since they may post to GitHub.
+   - Apply the review skills / checklists as a set of review criteria. Read only the parts relevant to the diff. Do not run them as skills, since they may post to GitHub. Use only their review criteria: ignore their steps for fetching the diff (e.g. `gh pr diff`) and for posting results, and follow this prompt for those instead.
 4. Report only findings you have confirmed in the code. Do not report nits (unused imports, naming preferences, formatting, typos), or anything flagged only by a heuristic or a hunch.
 5. Return findings ordered by severity (High / Medium / Low). Give each one file:line, the problem, a failure scenario or evidence, and the guideline or checklist item it relates to (if any). If there are none, reply "No findings".
 ```
