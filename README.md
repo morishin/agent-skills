@@ -40,6 +40,29 @@ npx skills add morishin/agent-skills --skill pr-review-loop
 
 Copy `plugins/<plugin>/skills/<skill>/` into your agent's skill directory (e.g. `~/.claude/skills/`, `~/.codex/skills/`, `~/.cursor/skills/`).
 
+## Updating
+
+### Claude Code
+
+Auto-update is off by default for this marketplace. To turn it on, run `/plugin`, open **Marketplaces**, select `morishin`, and enable auto-update. Plugins are then updated when Claude Code starts.
+
+To update manually:
+
+```sh
+claude plugin marketplace update morishin
+claude plugin update pr-review-loop@morishin
+```
+
+### Codex
+
+```sh
+codex plugin marketplace upgrade morishin
+```
+
+### npx skills
+
+Run the `npx skills add` command again.
+
 ## License
 
 MIT
