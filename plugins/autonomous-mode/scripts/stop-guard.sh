@@ -9,6 +9,8 @@ set -o pipefail
 MAX="${STOP_GUARD_MAX:-5}"
 case "$MAX" in ''|*[!0-9]*) MAX=5 ;; esac
 TTL=86400 # フラグの有効期間 (24 時間)
+REPORT_MIN="${STOP_GUARD_REPORT_MIN_SECONDS:-600}" # この秒数未満のターンは報告を作らない
+case "$REPORT_MIN" in ''|*[!0-9]*) REPORT_MIN=600 ;; esac
 JUDGE_TIMEOUT="${STOP_GUARD_JUDGE_TIMEOUT:-120}"
 case "$JUDGE_TIMEOUT" in ''|*[!0-9]*) JUDGE_TIMEOUT=120 ;; esac
 
@@ -134,6 +136,12 @@ emit_report() { # $1=Markdown $2=HTML 本文 (空なら Markdown をエスケー
 
 if [ "$(printf '%s' "$verdict" | jq -r '.ok')" = true ]; then
   rm -f "$count_file"
+  # 短いターンは報告を作らない。経過時間が判定できない場合は作る (安全側)
+  elapsed="$("$(dirname "${BASH_SOURCE[0]}")/turn-elapsed.sh" "$transcript" 2>/dev/null)"
+  case "$elapsed" in
+    ''|*[!0-9]*) ;;
+    *) [ "$elapsed" -lt "$REPORT_MIN" ] && exit 0 ;;
+  esac
   report="$(printf '%s' "$verdict" | jq -r '.report // empty | select(type == "string")' 2>/dev/null)"
   report_html="$(printf '%s' "$verdict" | jq -r '.report_html // empty | select(type == "string")' 2>/dev/null)"
   [ -n "$report" ] && emit_report "$report" "$report_html" "autonomous 完了。"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 報告の HTML を標準ブラウザで開く。引数: HTML の絶対パス。
-# 標準出力に 1 行のメッセージ (開けた旨 / 開けなかったときの file:// リンク) を出す。常に exit 0。
+# 標準出力に 1 行のメッセージ (開けたかどうかの要約。開けた場合も開けなかった場合も、必ず file:// の Markdown リンクを含める) を出す。常に exit 0。
 # AUTONOMOUS_NO_OPEN=1 のときは開こうとせず、リンクだけを出す。
 # 注意: Claude のブラウザタブへの表示は command 型の hook からはできないため、ここでは扱わない。
 set -u
@@ -19,6 +19,6 @@ fi
 if [ "$opened" -eq 1 ]; then
   printf '報告書を標準ブラウザで開きました: [%s](%s)\n' "$html" "$url"
 else
-  printf '報告書 (HTML) を開けませんでした。リンクから開いてください: [%s](%s)\n%s\n' "$html" "$url" "$url"
+  printf '報告書 (HTML) を開けませんでした。リンクから開いてください: [%s](%s)\n' "$html" "$url"
 fi
 exit 0
