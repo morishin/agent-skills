@@ -41,7 +41,7 @@ case "$cmd" in
     echo off >"$flag" || exit 1
     echo 0 >"$count" || exit 1
     echo "autonomous mode: off"
-    echo "report dir: $dir/reports (file name: $sid-<epoch>.md)"
+    echo "report dir: $dir/reports (file name: $sid-<epoch>.md / .html)"
     ;;
   status)
     created=""
@@ -64,6 +64,16 @@ case "$cmd" in
       [ -f "$f" ] || continue
       if [ -z "$latest" ] || [ "$f" -nt "$latest" ]; then latest="$f"; fi
     done
-    if [ -n "$latest" ]; then cat "$latest"; else echo "no report"; fi
+    if [ -n "$latest" ]; then
+      # 本文は出さない。全文は保存先のファイルにだけある
+      html="${latest%.md}.html"
+      echo "report (Markdown): $latest"
+      if [ -f "$html" ]; then
+        echo "report (HTML): $html"
+        "$(dirname "${BASH_SOURCE[0]}")/open-report.sh" "$html" 2>/dev/null
+      fi
+    else
+      echo "no report"
+    fi
     ;;
 esac

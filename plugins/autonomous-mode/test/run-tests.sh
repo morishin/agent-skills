@@ -21,6 +21,8 @@ echo "called AUTONOMOUS_JUDGE=${AUTONOMOUS_JUDGE:-} args=$*" >>"$FAKE_CALLS"
 cat >/dev/null
 case "${FAKE_MODE:-ok}" in
   ok)   echo '{"ok": true}' ;;
+  rephtml) echo '{"ok": true, "report": "## 結論\nmd", "report_html": "<h2>結論</h2><p>HTML本文</p>"}' ;;
+  replink) echo '{"ok": true, "report": "PR [web #51673](https://github.com/o/r/pull/51673) と https://example.com/x を作成"}' ;;
   rep)  echo '{"ok": true, "report": "## 結論\n完了しました"}' ;;
   repfence) printf '%s\n' '```json' '{"ok": true, "report": "## 結論\nfence OK"}' '```' ;;
   ngrep) echo '{"ok": false, "reason": "残り", "report": "## 結論\n途中"}' ;;
@@ -30,6 +32,15 @@ case "${FAKE_MODE:-ok}" in
 esac
 FAKE
 chmod +x "$ROOT/bin/claude"
+# 偽 open: 実際のブラウザは開かない。FAKE_OPEN=fail で失敗させ、呼ばれた引数を OPEN_CALLS に記録する
+cat >"$ROOT/bin/open" <<'FAKE'
+#!/usr/bin/env bash
+echo "$*" >>"$OPEN_CALLS"
+[ "${FAKE_OPEN:-ok}" = fail ] && exit 1
+exit 0
+FAKE
+chmod +x "$ROOT/bin/open"
+export OPEN_CALLS="$ROOT/open_calls"; : >"$OPEN_CALLS"
 export PATH="$ROOT/bin:$PATH"
 export FAKE_CALLS="$ROOT/calls"
 
@@ -114,7 +125,7 @@ flag sj; FAKE_MODE=ng run sj "$ROOT/missing.jsonl"
 flag sk; FAKE_MODE=rep run sk
 rf="$(ls "$SD"/reports/sk-*.md 2>/dev/null | tail -n 1)"
 if [ "$RC" -eq 0 ] && [ -n "$rf" ] && grep -q '完了しました' "$rf" \
-   && printf '%s' "$OUT" | jq -r .systemMessage | grep -q '完了しました' && grep -q 'report saved' "$ROOT/stderr" \
+   && printf '%s' "$OUT" | jq -r .systemMessage | grep -q 'autonomous 完了' && ! printf '%s' "$OUT" | jq -r .systemMessage | grep -q '完了しました' && grep -q 'report saved' "$ROOT/stderr" \
    && grep -q -- '--allowedTools Read' "$FAKE_CALLS"; then ok "k: 報告ファイル作成 + systemMessage"; else bad "k" "rc=$RC out=$OUT rf=$rf"; fi
 
 # l: コードフェンス付き出力から報告を取り出す
@@ -168,7 +179,7 @@ SID=sx2; mkdir -p "$SD/reports"
 echo old >"$SD/reports/sx2-100.md"; echo new >"$SD/reports/sx2-200.md"; touch -t 202001010000 "$SD/reports/sx2-100.md"
 echo other >"$SD/reports/sx3-300.md"
 OUT="$(auto report)"
-[ "$OUT" = new ] && ok "A9: report は最新を表示" || bad "A9" "out=$OUT"
+[ "$OUT" = "report (Markdown): $SD/reports/sx2-200.md" ] && ok "A9: report は最新の場所だけ表示 (本文は出さない)" || bad "A9" "out=$OUT"
 SID=sx4; OUT="$(auto report)"
 [ "$OUT" = "no report" ] && ok "A10: report が無ければ no report" || bad "A10" "out=$OUT"
 SID=sx5; echo "$(( $(date +%s) - 90000 ))" >"$SD/sx5.flag"; OUT="$(auto status)"
@@ -177,9 +188,59 @@ SID=sx5; echo "$(( $(date +%s) - 90000 ))" >"$SD/sx5.flag"; OUT="$(auto status)"
 SID=sx6; auto on >/dev/null; auto off >/dev/null; FAKE_MODE=ng run sx6
 [ "$RC" -eq 0 ] && [ -z "$OUT" ] && [ "$(calls)" = 0 ] && ok "A12: off 後は hook が何もしない" || bad "A12" "out=$OUT"
 
+# ---- HTML 報告と open ----
+# p: report_html あり + open 成功 -> HTML 保存、open 呼び出し、systemMessage に開いた旨と file:// リンク
+flag sp; : >"$OPEN_CALLS"; FAKE_MODE=rephtml FAKE_OPEN=ok run sp
+hf="$(ls "$SD"/reports/sp-*.html 2>/dev/null | tail -n 1)"; msg="$(printf '%s' "$OUT" | jq -r .systemMessage 2>/dev/null)"
+if [ "$RC" -eq 0 ] && [ -n "$hf" ] && grep -q 'HTML本文' "$hf" && ls "$SD"/reports/sp-*.md >/dev/null 2>&1 \
+   && [ "$(cat "$OPEN_CALLS")" = "$hf" ] && printf '%s' "$msg" | grep -q '標準ブラウザで開きました' \
+   && printf '%s' "$msg" | grep -q "(file://$hf)" && printf '%s' "$msg" | grep -q 'autonomous 完了' && ! printf '%s' "$msg" | grep -q 'HTML本文\|結論'; then ok "p: HTML 保存 + open 成功 + リンク"; else bad "p" "rc=$RC hf=$hf calls=$(cat "$OPEN_CALLS") msg=$msg"; fi
+
+# q: open 失敗 -> hook は exit 0、systemMessage に file:// リンク
+flag sq; : >"$OPEN_CALLS"; FAKE_MODE=rephtml FAKE_OPEN=fail run sq
+hf="$(ls "$SD"/reports/sq-*.html 2>/dev/null | tail -n 1)"; msg="$(printf '%s' "$OUT" | jq -r .systemMessage 2>/dev/null)"
+if [ "$RC" -eq 0 ] && [ -n "$hf" ] && [ -s "$OPEN_CALLS" ] && printf '%s' "$msg" | grep -q '開けませんでした' \
+   && printf '%s' "$msg" | grep -q "file://$hf" && ! printf '%s' "$msg" | grep -q '標準ブラウザで開きました'; then ok "q: open 失敗 -> file:// リンク"; else bad "q" "rc=$RC msg=$msg"; fi
+
+# r: open が無い環境 -> file:// リンク (PATH から偽 open を外し、open の無い最小 PATH を使う)
+flag sr; mkdir -p "$ROOT/nobin"
+for c in bash jq sed date mkdir cat head tr dirname mktemp rm sleep kill wc printf; do p="$(command -v "$c" 2>/dev/null)"; [ -n "$p" ] && [ -x "$p" ] && ln -sf "$p" "$ROOT/nobin/$c"; done
+ln -sf "$ROOT/bin/claude" "$ROOT/nobin/claude"
+: >"$FAKE_CALLS"
+OUT="$(printf '{"session_id":"sr","transcript_path":"%s","last_assistant_message":"x"}' "$TR" | PATH="$ROOT/nobin" FAKE_MODE=rephtml "$GUARD" 2>/dev/null)"; RC=$?
+msg="$(printf '%s' "$OUT" | jq -r .systemMessage 2>/dev/null)"
+[ "$RC" -eq 0 ] && printf '%s' "$msg" | grep -q 'file://' && printf '%s' "$msg" | grep -q '開けませんでした' && ok "r: open 無し -> file:// リンク" || bad "r" "rc=$RC msg=$msg"
+
+# s: report_html が無い場合は Markdown をエスケープして HTML 化 (< や & が壊れない)
+flag ss; FAKE_MODE=rep FAKE_OPEN=ok run ss
+hf="$(ls "$SD"/reports/ss-*.html 2>/dev/null | tail -n 1)"
+[ -n "$hf" ] && grep -q '<pre' "$hf" && grep -q '完了しました' "$hf" && ok "s: report_html 無しでも HTML を保存" || bad "s" "hf=$hf"
+
+# t: HTML に CSP (script 禁止) が入る
+[ -n "$hf" ] && grep -q "Content-Security-Policy" "$hf" && ! grep -q "script-src" "$hf" && grep -q "default-src 'none'" "$hf" && ok "t: HTML に CSP" || bad "t" "hf=$hf"
+
+# u: autonomous.sh report は最新 HTML の場所を表示し、open を呼ぶ。open 失敗でも exit 0
+SID=sp; : >"$OPEN_CALLS"; OUT="$(FAKE_OPEN=ok auto report)"; RC=$?
+hf="$(ls "$SD"/reports/sp-*.html | tail -n 1)"
+[ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q "report (HTML): $hf" && ! printf '%s' "$OUT" | grep -q '結論' && [ "$(cat "$OPEN_CALLS")" = "$hf" ] && ok "u: report が HTML の場所を表示 + open" || bad "u" "rc=$RC out=$OUT"
+OUT="$(FAKE_OPEN=fail auto report)"; RC=$?
+[ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q "file://$hf" && ok "v: report の open 失敗 -> file:// リンク、exit 0" || bad "v" "rc=$RC out=$OUT"
+
+# w: 空白を含むパスは URL エンコードされる
+OUT="$("$HERE/../scripts/open-report.sh" "/tmp/a b/x.html")"
+printf '%s' "$OUT" | grep -q 'file:///tmp/a%20b/x.html' && ok "w: file:// は URL エンコード" || bad "w" "out=$OUT"
+
+# x: PR 番号の Markdown リンクと素の URL が HTML でリンクになる (二重リンクにならない)
+flag sy; FAKE_MODE=replink FAKE_OPEN=ok run sy
+hf="$(ls "$SD"/reports/sy-*.html 2>/dev/null | tail -n 1)"
+if [ -n "$hf" ] && grep -q '<a href="https://github.com/o/r/pull/51673">web #51673</a>' "$hf" \
+   && grep -q '<a href="https://example.com/x">https://example.com/x</a>' "$hf" && ! grep -q '<a href="<a' "$hf" \
+   && [ "$(grep -o 'pull/51673' "$hf" | wc -l | tr -d ' ')" = 1 ]; then ok "x: PR 番号リンクと URL が HTML でリンク"; else bad "x" "$(cat "$hf")"; fi
+grep -q 'owner/repo#51673' "$GUARD" && grep -q '素の #番号' "$GUARD" && ok "y: judge プロンプトに PR リンク指示" || bad "y" "prompt"
+
 # ShellCheck を実行する (インストールされていれば)
 if command -v shellcheck >/dev/null 2>&1; then
-  if shellcheck "$GUARD" "$AUTO" "${BASH_SOURCE[0]}"; then ok "shellcheck"; else bad "shellcheck" "see output"; fi
+  if shellcheck "$GUARD" "$AUTO" "$HERE/../scripts/open-report.sh" "${BASH_SOURCE[0]}"; then ok "shellcheck"; else bad "shellcheck" "see output"; fi
 else
   echo "SKIP: shellcheck not installed"
 fi

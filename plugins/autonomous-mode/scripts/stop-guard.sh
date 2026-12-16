@@ -63,10 +63,11 @@ prompt="$(printf '%s\n' \
   '質問への回答のみを求める依頼や、ユーザーの判断・入力が必須で先へ進めない場合は、完了(ok: true)として扱ってください。' \
   '未完了で、エージェントが自力で続行できる作業が残っている場合のみ ok: false とし、reason に残りの作業を具体的に書いてください。' \
   "作業内容の把握が必要なら、Read ツールで次の transcript (JSONL) を読んでよい: $transcript" \
-  '完了(ok: true)の場合は、人間向けの簡潔な報告を report フィールド (Markdown 文字列) に入れてください。構成は次の順で、表・箇条書き・短文を使い、長い説明は書かないこと。' \
+  '完了(ok: true)の場合は、人間向けの簡潔な報告を report フィールド (Markdown 文字列) と report_html フィールド (同じ内容の HTML 本文) に入れてください。report_html は <body> の中身だけの断片で、<html>/<head>/<script>/外部リソースは含めないこと。構成は次の順で、表・箇条書き・短文を使い、長い説明は書かないこと。' \
   '1. 結論 (1〜2 文) / 2. 完了した作業 (表: 項目 | 結果) / 3. 変更ファイル (表: ファイル | 内容) / 4. 検証結果 (箇条書き。テストを実行したなら件数と結果) / 5. 残課題 (箇条書き。無ければ「なし」) / 6. 判断が必要な点 (箇条書き。無ければ省略)' \
+  'PR や Issue に言及するときは、必ず完全な URL を付けた Markdown リンクにすること (例: [web #51673](https://github.com/<owner>/<repo>/pull/51673))。素の #番号 は使わない。URL は transcript を Read ツールで読んで確認できたもの (gh pr create の出力など) だけを使い、確認できない場合は番号と repo 名だけを書くこと (例: owner/repo#51673)。report_html でも同じ内容を <a href> のリンクにすること。' \
   '出力は JSON のみ。次のどちらかの形式で、他の文字は一切出力しないこと。' \
-  '{"ok": true, "report": "Markdown 報告"}' \
+  '{"ok": true, "report": "Markdown 報告", "report_html": "<h2>結論</h2>..."}' \
   '{"ok": false, "reason": "残っている作業"}' \
   '' \
   '<request>' "$request" '</request>' \
@@ -94,19 +95,48 @@ verdict="$(printf '%s' "$raw" | jq -c 'select(type == "object" and (.ok | type) 
 [ -n "$verdict" ] || exit 0
 
 # 報告を保存し、systemMessage で表示する (stderr にも保存先を出す)
-emit_report() { # $1=Markdown
-  local dir="$state_dir/reports" f
+# HTML 断片の中の Markdown リンクと素の http(s) URL をリンクにする (既存の <a> はそのまま)。perl が無ければ何もしない
+linkify() {
+  if command -v perl >/dev/null 2>&1; then
+    perl -pe 's{\[([^\]]+)\]\((https?://[^)\s]+)\)}{<a href="$2">$1</a>}g; s{(?<![">=\x27(/])(https?://[^\s<"\x27)]+)}{<a href="$1">$1</a>}g'
+  else
+    cat
+  fi
+}
+
+emit_report() { # $1=Markdown $2=HTML 本文 (空なら Markdown をエスケープして <pre> に入れる) $3=1 行の要約
+  # 会話には本文を出さず、要約とリンクだけを systemMessage に出す。全文はファイルにだけ残す。
+  local dir="$state_dir/reports" base f h body note
   mkdir -p "$dir" 2>/dev/null || return 0
-  f="$dir/$safe_id-$(date +%s).md"
+  base="$dir/$safe_id-$(date +%s)"
+  f="$base.md"; h="$base.html"
   printf '%s\n' "$1" >"$f" 2>/dev/null || return 0
-  echo "autonomous-mode: report saved to $f" >&2
-  jq -n --arg m "$(printf '%s\n\n(保存先: %s)' "$1" "$f")" '{systemMessage: $m}' 2>/dev/null
+  body="$2"
+  if [ -z "$body" ]; then
+    body="<pre style=\"white-space:pre-wrap\">$(printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')</pre>"
+  fi
+  body="$(printf '%s' "$body" | linkify)"
+
+  printf '%s\n' '<!doctype html><html lang="ja"><head><meta charset="utf-8">' \
+    '<meta http-equiv="Content-Security-Policy" content="default-src '"'none'"'; style-src '"'unsafe-inline'"'; img-src data:">' \
+    '<title>autonomous-mode report</title>' \
+    '<style>body{font:15px/1.6 -apple-system,system-ui,sans-serif;max-width:860px;margin:2em auto;padding:0 1em}table{border-collapse:collapse}td,th{border:1px solid #8885;padding:4px 10px}code,pre{background:#8881;padding:2px 4px;border-radius:4px}</style>' \
+    '</head><body>' "$body" '</body></html>' >"$h" 2>/dev/null || h=""
+  echo "autonomous-mode: report saved to $f${h:+ and $h}" >&2
+  note="$3"
+  if [ -n "$h" ]; then
+    note="$(printf '%s\n%s' "$note" "$("$(dirname "${BASH_SOURCE[0]}")/open-report.sh" "$h" 2>/dev/null)")"
+  else
+    note="$(printf '%s\n報告書 (Markdown): [%s](file://%s)' "$note" "$f" "$f")"
+  fi
+  jq -n --arg m "$note" '{systemMessage: $m}' 2>/dev/null
 }
 
 if [ "$(printf '%s' "$verdict" | jq -r '.ok')" = true ]; then
   rm -f "$count_file"
   report="$(printf '%s' "$verdict" | jq -r '.report // empty | select(type == "string")' 2>/dev/null)"
-  [ -n "$report" ] && emit_report "$report"
+  report_html="$(printf '%s' "$verdict" | jq -r '.report_html // empty | select(type == "string")' 2>/dev/null)"
+  [ -n "$report" ] && emit_report "$report" "$report_html" "autonomous 完了。"
   exit 0
 fi
 
@@ -124,7 +154,7 @@ if [ "$count" -gt "$MAX" ]; then
   if [ -z "$report" ]; then
     report="$(printf '## 結論\n上限 (%s 回) に達したため停止を許可しました。タスクは未完了の可能性があります。\n\n## 残課題\n- %s' "$MAX" "$(printf '%s' "$verdict" | jq -r '.reason // "不明"')")"
   fi
-  emit_report "$report"
+  emit_report "$report" "$(printf '%s' "$verdict" | jq -r '.report_html // empty | select(type == "string")' 2>/dev/null)" "autonomous 停止 (試行上限に達しました。未完了の可能性があります)。"
   exit 0
 fi
 printf '%s' "$count" >"$count_file" 2>/dev/null || true
