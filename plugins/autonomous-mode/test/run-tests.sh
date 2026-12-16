@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2015,SC2012
-# stop-guard.sh の自動テスト。状態ファイルは TMPDIR を一時ディレクトリに向けて隔離し、
+# stop-guard.sh / autonomous.sh の自動テスト。状態ファイルは TMPDIR を一時ディレクトリに向けて隔離し、
 # claude は PATH 先頭の偽スクリプトに差し替える (本物は呼ばない)。
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GUARD="$HERE/../scripts/stop-guard.sh"
+AUTO="$HERE/../scripts/autonomous.sh"
 
 ROOT="$(mktemp -d)"
 trap 'rm -rf "$ROOT"' EXIT
@@ -138,9 +139,47 @@ sid=so; dir="$SD"
 latest="$(ls -t "$dir"/reports/"$sid"-*.md 2>/dev/null | head -n 1)"
 [ -n "$latest" ] && grep -q '完了しました' "$latest" && ok "o: 最新報告の読み出し" || bad "o" "latest=$latest"
 
+# ---- autonomous.sh (状態は上の一時 TMPDIR のみ) ----
+auto() { CLAUDE_CODE_SESSION_ID="$SID" "$AUTO" "$@" 2>"$ROOT/auto_err"; }
+SID=sx1
+OUT="$(auto on)"; RC=$?
+case "$(cat "$SD/sx1.flag" 2>/dev/null)" in ''|*[!0-9]*) fl=bad ;; *) fl=num ;; esac
+[ "$RC" -eq 0 ] && [ "$fl" = num ] && [ "$(cat "$SD/sx1.count")" = 0 ] && ok "A1: on -> 数字のフラグ + count 0" || bad "A1" "rc=$RC fl=$fl"
+OUT="$(auto status)"; RC=$?
+[ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -Eq 'on \(remaining 2[34]h' && ok "A2: on 後の status は on" || bad "A2" "out=$OUT"
+echo 3 >"$SD/sx1.count"
+OUT="$(auto off)"; RC=$?
+[ "$RC" -eq 0 ] && [ "$(cat "$SD/sx1.flag")" = off ] && [ "$(cat "$SD/sx1.count")" = 0 ] && ok "A3: off -> フラグ off + count 0" || bad "A3" "rc=$RC"
+OUT="$(auto status)"
+[ "$OUT" = "autonomous mode: off" ] && ok "A4: off 後の status は off" || bad "A4" "out=$OUT"
+SID=sx_none; OUT="$(auto status)"
+[ "$OUT" = "autonomous mode: off" ] && ok "A5: フラグ無しの status は off" || bad "A5" "out=$OUT"
+SID=sx1; auto bogus >/dev/null; rc1=$?; auto >/dev/null; rc2=$?
+[ "$rc1" -eq 2 ] && [ "$rc2" -eq 2 ] && ok "A6: 不正な引数は exit 2" || bad "A6" "rc=$rc1,$rc2"
+SID=""; auto on >/dev/null; rc1=$?
+unset CLAUDE_CODE_SESSION_ID; "$AUTO" on >/dev/null 2>&1; rc2=$?
+[ "$rc1" -eq 1 ] && [ "$rc2" -eq 1 ] && ok "A7: SESSION_ID が空/未設定は exit 1" || bad "A7" "rc=$rc1,$rc2"
+for badid in 'a/b' '../x' 'a b' 'x.y'; do
+  SID="$badid"; auto on >/dev/null; rc=$?
+  [ "$rc" -eq 1 ] && ok "A8: 不正 ID '$badid' は exit 1" || bad "A8" "id=$badid rc=$rc"
+done
+[ ! -e "$TMPDIR/x.flag" ] && [ ! -e "$SD/a b.flag" ] || bad "A8b" "不正 ID でファイルが作られた"
+SID=sx2; mkdir -p "$SD/reports"
+echo old >"$SD/reports/sx2-100.md"; echo new >"$SD/reports/sx2-200.md"; touch -t 202001010000 "$SD/reports/sx2-100.md"
+echo other >"$SD/reports/sx3-300.md"
+OUT="$(auto report)"
+[ "$OUT" = new ] && ok "A9: report は最新を表示" || bad "A9" "out=$OUT"
+SID=sx4; OUT="$(auto report)"
+[ "$OUT" = "no report" ] && ok "A10: report が無ければ no report" || bad "A10" "out=$OUT"
+SID=sx5; echo "$(( $(date +%s) - 90000 ))" >"$SD/sx5.flag"; OUT="$(auto status)"
+[ "$OUT" = "autonomous mode: off (expired)" ] && ok "A11: 期限切れの status は off" || bad "A11" "out=$OUT"
+# off したフラグを hook が無効扱いにする (判定せず許可)
+SID=sx6; auto on >/dev/null; auto off >/dev/null; FAKE_MODE=ng run sx6
+[ "$RC" -eq 0 ] && [ -z "$OUT" ] && [ "$(calls)" = 0 ] && ok "A12: off 後は hook が何もしない" || bad "A12" "out=$OUT"
+
 # ShellCheck を実行する (インストールされていれば)
 if command -v shellcheck >/dev/null 2>&1; then
-  if shellcheck "$GUARD" "${BASH_SOURCE[0]}"; then ok "shellcheck"; else bad "shellcheck" "see output"; fi
+  if shellcheck "$GUARD" "$AUTO" "${BASH_SOURCE[0]}"; then ok "shellcheck"; else bad "shellcheck" "see output"; fi
 else
   echo "SKIP: shellcheck not installed"
 fi

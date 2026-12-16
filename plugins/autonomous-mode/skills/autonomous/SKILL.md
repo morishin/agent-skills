@@ -3,42 +3,27 @@ name: autonomous
 description: Turns autonomous mode on or off for the current session (/autonomous on|off|status|report). While on, a Stop hook has an LLM judge whether the requested task is complete and blocks stopping until it is (up to a retry limit). Use only when the user explicitly asks with /autonomous; never enable it on your own.
 disable-model-invocation: true
 argument-hint: on|off|status|report
-allowed-tools: Bash
+allowed-tools: Bash("${CLAUDE_PLUGIN_ROOT}/scripts/autonomous.sh" *)
 ---
 
 Handle `/autonomous on|off|status`. Only act on an explicit user request. If the argument is missing or unknown, print the usage and do nothing.
 
 The plugin's Stop hook (`scripts/stop-guard.sh`) is registered whenever the plugin is enabled, but it does nothing unless a flag file exists for the current session. The flag is per session, so other sessions are unaffected.
 
-## Session ID
-
-Claude Code exports `CLAUDE_CODE_SESSION_ID` to Bash tool commands (confirmed in a real environment). The Stop hook receives the same ID as `session_id` on stdin. If the variable is empty, do not guess: tell the user that autonomous mode cannot be enabled for this session, and stop. (Fallback idea: the newest `*.jsonl` file name under `~/.claude/projects/<project>/` is the session ID, but this is racy with concurrent sessions, so do not use it automatically.)
-
-## Flag files
-
-Directory: `${TMPDIR:-/tmp}/autonomous-mode/`
-
-- `<session-id>.flag`: created time as epoch seconds (one line)
-- `<session-id>.count`: number of blocks so far (managed by the hook)
-
-A flag older than 24 hours is invalid; the hook deletes it and does nothing.
-
 ## Commands
 
-Run these with Bash. Use the same shell prelude for all of them:
+Run the bundled script with Bash. Do not build your own shell commands, and do not delete files:
 
-```bash
-sid="${CLAUDE_CODE_SESSION_ID:-}"
-[ -n "$sid" ] || { echo "CLAUDE_CODE_SESSION_ID is not set; cannot manage autonomous mode"; exit 1; }
-safe="$(printf '%s' "$sid" | tr -c 'A-Za-z0-9_-' '_')"
-dir="${TMPDIR:-/tmp}/autonomous-mode"
-flag="$dir/$safe.flag"; count="$dir/$safe.count"
-```
+`"${CLAUDE_PLUGIN_ROOT}/scripts/autonomous.sh" on|off|status|report`
 
-- **on**: `mkdir -p "$dir" && date +%s >"$flag"`. (Do not delete files here; the hook resets the count itself.) Then tell the user: autonomous mode is on for 24 hours; the Stop hook has an LLM judge whether the requested task is complete and blocks stopping until it is, up to `STOP_GUARD_MAX` times (default 5). The judgment needs the `claude` CLI; if the judgment fails, the hook allows stopping instead of blocking.
-- **off**: `rm -f "$flag" "$count"`, then report it is off. Then, if there is no report yet for this session, summarize the work done in this session yourself as a human-facing report in the format below (do not call the stop hook), save it to `$dir/reports/$safe-$(date +%s).md`, and show it.
-- **report**: show the latest report for this session: `latest="$(ls -t "$dir"/reports/"$safe"-*.md 2>/dev/null | head -n 1)"; [ -n "$latest" ] && cat "$latest" || echo "no report"`.
-- **status**: if `$flag` exists, read the epoch, report on and the remaining time (24h minus elapsed), or report it as expired when over 24 hours. Otherwise report off.
+The script reads the session ID from `CLAUDE_CODE_SESSION_ID` (the Stop hook receives the same ID as `session_id`). If it fails because the ID is missing or invalid, tell the user that autonomous mode cannot be managed for this session, and stop. Do not guess an ID.
+
+State lives in `${TMPDIR:-/tmp}/autonomous-mode/`: `<session-id>.flag` (epoch seconds, or `off`), `<session-id>.count` (managed by the hook and the script), and `reports/`. A flag that is not a number or is older than 24 hours is invalid; the hook deletes it and does nothing.
+
+- **on**: run the script with `on`. Then tell the user: autonomous mode is on for 24 hours; the Stop hook has an LLM judge whether the requested task is complete and blocks stopping until it is, up to `STOP_GUARD_MAX` times (default 5). The judgment needs the `claude` CLI; if the judgment fails, the hook allows stopping instead of blocking.
+- **off**: run the script with `off` and report it is off. Then, if there is no report yet for this session (check with the script's `report`), summarize the work done in this session yourself as a human-facing report in the format below (do not call the stop hook), save it with the Write tool to the report dir printed by `off`, as `<session-id>-<epoch>.md` (the same place `report` reads from), and show it.
+- **report**: run the script with `report` and show the output.
+- **status**: run the script with `status` and show the output.
 
 ## Report format
 
