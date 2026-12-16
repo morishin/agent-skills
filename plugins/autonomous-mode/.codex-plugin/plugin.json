@@ -1,0 +1,12 @@
+{
+  "name": "autonomous-mode",
+  "version": "0.1.0",
+  "description": "Opt-in per-session autonomous mode for Claude Code: a Stop hook blocks stopping until the project's verification passes.",
+  "author": {
+    "name": "morishin",
+    "url": "https://github.com/morishin"
+  },
+  "repository": "https://github.com/morishin/agent-skills",
+  "license": "MIT",
+  "skills": "./skills/"
+}

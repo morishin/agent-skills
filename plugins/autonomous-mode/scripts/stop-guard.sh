@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# Claude Code Stop hook for autonomous-mode.
+# /autonomous on で有効化したセッションに限り、依頼されたタスクが完了するまで停止をブロックする。
+# 完了の判定は claude -p (LLM) が行う。判定に失敗した場合は止めずに許可する。
+# 常に exit 0 で終わる（hook の不具合で Claude を止めないため）。
+set -u
+set -o pipefail
+
+MAX="${STOP_GUARD_MAX:-5}"
+case "$MAX" in ''|*[!0-9]*) MAX=5 ;; esac
+TTL=86400 # フラグの有効期間 (24 時間)
+JUDGE_TIMEOUT="${STOP_GUARD_JUDGE_TIMEOUT:-120}"
+case "$JUDGE_TIMEOUT" in ''|*[!0-9]*) JUDGE_TIMEOUT=120 ;; esac
+
+command -v jq >/dev/null 2>&1 || exit 0
+
+input="$(cat)"
+session_id="$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null)" || exit 0
+transcript="$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null)" || exit 0
+last_msg="$(printf '%s' "$input" | jq -r '.last_assistant_message // empty' 2>/dev/null)" || exit 0
+[ -n "$session_id" ] || exit 0
+
+# 再帰防止: 判定用 claude -p の Stop では何もしない
+[ "${AUTONOMOUS_JUDGE:-}" = 1 ] && exit 0
+
+safe_id="$(printf '%s' "$session_id" | tr -c 'A-Za-z0-9_-' '_')"
+state_dir="${TMPDIR:-/tmp}/autonomous-mode"
+flag_file="$state_dir/$safe_id.flag"
+count_file="$state_dir/$safe_id.count"
+
+# フラグが無ければ何もしない
+[ -f "$flag_file" ] || exit 0
+
+# フラグ内の作成時刻 (epoch 秒) が 24 時間を超えていたら無効 (自動解除)
+created="$(head -n 1 "$flag_file" 2>/dev/null)"
+case "$created" in ''|*[!0-9]*) rm -f "$flag_file" "$count_file"; exit 0 ;; esac
+now="$(date +%s)"
+if [ $((now - created)) -gt "$TTL" ]; then
+  rm -f "$flag_file" "$count_file"
+  exit 0
+fi
+
+# 依頼文 (最初の実ユーザーメッセージ) を transcript から取り出す。
+# content は文字列または配列 (text ブロック) のどちらもあり得る。meta / sidechain / tool_result / スラッシュコマンドの記録は除く。
+[ -n "$transcript" ] && [ -f "$transcript" ] || exit 0
+request="$(jq -r '
+  select(.type == "user" and (.isMeta != true) and (.isSidechain != true))
+  | .message.content
+  | if type == "string" then .
+    elif type == "array" then ([.[] | select(.type == "text") | .text] | join("\n"))
+    else empty end
+  | select(length > 0)
+  | select(test("^\\s*<(local-command|command-name|command-message)") | not)
+  | @json
+' "$transcript" 2>/dev/null | head -n 1 | jq -r '.' 2>/dev/null)"
+[ -n "$request" ] || exit 0
+request="$(printf '%s' "$request" | head -c 20000)"
+
+command -v claude >/dev/null 2>&1 || exit 0
+
+prompt="$(printf '%s\n' \
+  'あなたは AI エージェントの作業完了を判定する審査役です。ユーザーの依頼と、エージェントの直前の応答を読み、依頼されたタスクが完了しているかを判定してください。' \
+  '質問への回答のみを求める依頼や、ユーザーの判断・入力が必須で先へ進めない場合は、完了(ok: true)として扱ってください。' \
+  '未完了で、エージェントが自力で続行できる作業が残っている場合のみ ok: false とし、reason に残りの作業を具体的に書いてください。' \
+  "作業内容の把握が必要なら、Read ツールで次の transcript (JSONL) を読んでよい: $transcript" \
+  '完了(ok: true)の場合は、人間向けの簡潔な報告を report フィールド (Markdown 文字列) に入れてください。構成は次の順で、表・箇条書き・短文を使い、長い説明は書かないこと。' \
+  '1. 結論 (1〜2 文) / 2. 完了した作業 (表: 項目 | 結果) / 3. 変更ファイル (表: ファイル | 内容) / 4. 検証結果 (箇条書き。テストを実行したなら件数と結果) / 5. 残課題 (箇条書き。無ければ「なし」) / 6. 判断が必要な点 (箇条書き。無ければ省略)' \
+  '出力は JSON のみ。次のどちらかの形式で、他の文字は一切出力しないこと。' \
+  '{"ok": true, "report": "Markdown 報告"}' \
+  '{"ok": false, "reason": "残っている作業"}' \
+  '' \
+  '<request>' "$request" '</request>' \
+  '' \
+  '<last_assistant_message>' "$last_msg" '</last_assistant_message>')"
+
+# claude -p を timeout 付きで実行する (timeout コマンドが無くても動くよう bash で代替)
+judge_out="$(mktemp 2>/dev/null)" || exit 0
+trap 'rm -f "$judge_out"' EXIT
+printf '%s' "$prompt" | AUTONOMOUS_JUDGE=1 claude -p --model sonnet --output-format text --no-session-persistence --tools Read --allowedTools Read --add-dir "$(dirname "$transcript")" \
+  >"$judge_out" 2>/dev/null &
+pid=$!
+( sleep "$JUDGE_TIMEOUT"; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+watcher=$!
+wait "$pid" 2>/dev/null
+status=$?
+kill "$watcher" 2>/dev/null
+wait "$watcher" 2>/dev/null
+[ "$status" -eq 0 ] || exit 0
+
+# 出力から JSON を取り出す (コードフェンスが付いても対応)
+raw="$(cat "$judge_out")"
+raw="$(printf '%s\n' "$raw" | sed -e '/^```/d')"
+verdict="$(printf '%s' "$raw" | jq -c 'select(type == "object" and (.ok | type) == "boolean")' 2>/dev/null | head -n 1)"
+[ -n "$verdict" ] || exit 0
+
+# 報告を保存し、systemMessage で表示する (stderr にも保存先を出す)
+emit_report() { # $1=Markdown
+  local dir="$state_dir/reports" f
+  mkdir -p "$dir" 2>/dev/null || return 0
+  f="$dir/$safe_id-$(date +%s).md"
+  printf '%s\n' "$1" >"$f" 2>/dev/null || return 0
+  echo "autonomous-mode: report saved to $f" >&2
+  jq -n --arg m "$(printf '%s\n\n(保存先: %s)' "$1" "$f")" '{systemMessage: $m}' 2>/dev/null
+}
+
+if [ "$(printf '%s' "$verdict" | jq -r '.ok')" = true ]; then
+  rm -f "$count_file"
+  report="$(printf '%s' "$verdict" | jq -r '.report // empty | select(type == "string")' 2>/dev/null)"
+  [ -n "$report" ] && emit_report "$report"
+  exit 0
+fi
+
+count=0
+if [ -f "$count_file" ]; then
+  count="$(cat "$count_file" 2>/dev/null || echo 0)"
+  case "$count" in ''|*[!0-9]*) count=0 ;; esac
+fi
+count=$((count + 1))
+
+if [ "$count" -gt "$MAX" ]; then
+  echo "autonomous-mode: task still judged incomplete after $MAX blocks (session $safe_id); allowing stop" >&2
+  rm -f "$count_file" # 次のターンでは再び試行できるようリセット
+  report="$(printf '%s' "$verdict" | jq -r '.report // empty | select(type == "string")' 2>/dev/null)"
+  if [ -z "$report" ]; then
+    report="$(printf '## 結論\n上限 (%s 回) に達したため停止を許可しました。タスクは未完了の可能性があります。\n\n## 残課題\n- %s' "$MAX" "$(printf '%s' "$verdict" | jq -r '.reason // "不明"')")"
+  fi
+  emit_report "$report"
+  exit 0
+fi
+printf '%s' "$count" >"$count_file" 2>/dev/null || true
+
+reason="$(printf '%s' "$verdict" | jq -r '.reason // "依頼されたタスクが未完了です"')"
+reason="$(printf '依頼されたタスクが未完了と判定されました (試行 %s/%s)。作業を続けてください。\n\n%s' "$count" "$MAX" "$reason")"
+
+jq -n --arg reason "$reason" '{decision: "block", reason: $reason}' 2>/dev/null
+exit 0

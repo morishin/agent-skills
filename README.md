@@ -7,6 +7,7 @@ morishin's [Agent Skills](https://agentskills.io) for development workflows.
 | Skill | Description |
 |-------|-------------|
 | [pr-review-loop](plugins/pr-review-loop/skills/pr-review-loop/SKILL.md) | Runs a review-and-fix loop with fresh, context-free reviewer subagents, tidies up commits, opens a Draft PR, and fixes CI until it passes. Marking the PR ready for review is left to a human. |
+| [autonomous](plugins/autonomous-mode/skills/autonomous/SKILL.md) (plugin: autonomous-mode) | Claude Code only. `/autonomous on` enables, for the current session only, a Stop hook that runs `.claude/stop-check.sh` and blocks stopping until it passes (up to 5 times, auto-expires after 24 hours). Does nothing in other sessions. |
 
 ## Install
 
@@ -16,6 +17,7 @@ Each skill is a separate plugin, so you can install only the ones you need.
 
 ```
 /plugin install pr-review-loop --marketplace morishin/agent-skills
+/plugin install autonomous-mode --marketplace morishin/agent-skills
 ```
 
 ### Codex
