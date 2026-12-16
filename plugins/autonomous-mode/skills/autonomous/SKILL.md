@@ -35,7 +35,7 @@ dir="${TMPDIR:-/tmp}/autonomous-mode"
 flag="$dir/$safe.flag"; count="$dir/$safe.count"
 ```
 
-- **on**: `mkdir -p "$dir" && date +%s >"$flag" && rm -f "$count"`. Then tell the user: autonomous mode is on for 24 hours; the Stop hook has an LLM judge whether the requested task is complete and blocks stopping until it is, up to `STOP_GUARD_MAX` times (default 5). The judgment needs the `claude` CLI; if the judgment fails, the hook allows stopping instead of blocking.
+- **on**: `mkdir -p "$dir" && date +%s >"$flag"`. (Do not delete files here; the hook resets the count itself.) Then tell the user: autonomous mode is on for 24 hours; the Stop hook has an LLM judge whether the requested task is complete and blocks stopping until it is, up to `STOP_GUARD_MAX` times (default 5). The judgment needs the `claude` CLI; if the judgment fails, the hook allows stopping instead of blocking.
 - **off**: `rm -f "$flag" "$count"`, then report it is off. Then, if there is no report yet for this session, summarize the work done in this session yourself as a human-facing report in the format below (do not call the stop hook), save it to `$dir/reports/$safe-$(date +%s).md`, and show it.
 - **report**: show the latest report for this session: `latest="$(ls -t "$dir"/reports/"$safe"-*.md 2>/dev/null | head -n 1)"; [ -n "$latest" ] && cat "$latest" || echo "no report"`.
 - **status**: if `$flag` exists, read the epoch, report on and the remaining time (24h minus elapsed), or report it as expired when over 24 hours. Otherwise report off.
