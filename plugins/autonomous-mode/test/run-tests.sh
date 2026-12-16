@@ -179,7 +179,7 @@ SID=sx2; mkdir -p "$SD/reports"
 echo old >"$SD/reports/sx2-100.md"; echo new >"$SD/reports/sx2-200.md"; touch -t 202001010000 "$SD/reports/sx2-100.md"
 echo other >"$SD/reports/sx3-300.md"
 OUT="$(auto report)"
-[ "$OUT" = "report (Markdown): $SD/reports/sx2-200.md" ] && ok "A9: report は最新の場所だけ表示 (本文は出さない)" || bad "A9" "out=$OUT"
+[ "$(printf '%s\n' "$OUT" | head -n 1)" = "report (Markdown): $SD/reports/sx2-200.md" ] && printf '%s' "$OUT" | grep -q "(file://$SD/reports/sx2-200.md)" && ! printf '%s' "$OUT" | grep -q new && ok "A9: report は最新の場所とリンクだけ表示 (本文は出さない)" || bad "A9" "out=$OUT"
 SID=sx4; OUT="$(auto report)"
 [ "$OUT" = "no report" ] && ok "A10: report が無ければ no report" || bad "A10" "out=$OUT"
 SID=sx5; echo "$(( $(date +%s) - 90000 ))" >"$SD/sx5.flag"; OUT="$(auto status)"
@@ -238,9 +238,52 @@ if [ -n "$hf" ] && grep -q '<a href="https://github.com/o/r/pull/51673">web #516
    && [ "$(grep -o 'pull/51673' "$hf" | wc -l | tr -d ' ')" = 1 ]; then ok "x: PR 番号リンクと URL が HTML でリンク"; else bad "x" "$(cat "$hf")"; fi
 grep -q 'owner/repo#51673' "$GUARD" && grep -q '素の #番号' "$GUARD" && ok "y: judge プロンプトに PR リンク指示" || bad "y" "prompt"
 
+# ---- 長い作業だけ報告を作る (経過時間は transcript の timestamp から) ----
+ago() { date -u -r "$(( $(date +%s) - $1 ))" +%Y-%m-%dT%H:%M:%S.123Z 2>/dev/null || date -u -d "@$(( $(date +%s) - $1 ))" +%Y-%m-%dT%H:%M:%S.123Z; }
+mktr() { # $1=開始から何秒前か -> パス。最後の実ユーザーメッセージの後に tool_result だけの user がある
+  local f="$ROOT/tr_$1.jsonl"
+  {
+    printf '{"type":"user","timestamp":"%s","message":{"role":"user","content":"古い依頼"}}\n' "$(ago $(( $1 + 5000 )))"
+    printf '{"type":"user","timestamp":"%s","message":{"role":"user","content":[{"type":"text","text":"今回の依頼"}]}}\n' "$(ago "$1")"
+    printf '{"type":"user","timestamp":"%s","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"x","content":"ok"}]}}\n' "$(ago 1)"
+  } >"$f"; echo "$f"
+}
+SHORT="$(mktr 30)"; LONG="$(mktr 700)"
+NOTS="$ROOT/nots.jsonl"; echo '{"type":"user","message":{"role":"user","content":"依頼"}}' >"$NOTS"
+TE="$HERE/../scripts/turn-elapsed.sh"
+e="$("$TE" "$LONG")"; [ "$e" -ge 700 ] && [ "$e" -lt 720 ] && ok "z1: turn-elapsed は最後の実ユーザーメッセージから計算" || bad "z1" "e=$e"
+[ -z "$("$TE" "$NOTS")" ] && [ -z "$("$TE" "$ROOT/none.jsonl")" ] && ok "z2: timestamp / transcript 無しは空" || bad "z2" ""
+
+flag t1; FAKE_MODE=rephtml run t1 "$SHORT"
+[ "$RC" -eq 0 ] && [ -z "$OUT" ] && ! ls "$SD"/reports/t1-* >/dev/null 2>&1 && [ "$(cnt t1)" = none ] && ok "z3: 閾値未満 ok:true -> 報告なし・systemMessage なし・許可" || bad "z3" "rc=$RC out=$OUT"
+: >"$OPEN_CALLS"; flag t2; FAKE_MODE=rephtml run t2 "$LONG"
+hf="$(ls "$SD"/reports/t2-*.html 2>/dev/null | tail -n 1)"; msg="$(printf '%s' "$OUT" | jq -r .systemMessage 2>/dev/null)"
+[ -n "$hf" ] && printf '%s' "$msg" | grep -q "(file://$hf)" && ok "z4: 閾値以上 ok:true -> 報告 + file:// リンク" || bad "z4" "msg=$msg"
+flag t3; export STOP_GUARD_MAX=1; FAKE_MODE=ngrep run t3 "$SHORT"; FAKE_MODE=ngrep run t3 "$SHORT"; unset STOP_GUARD_MAX
+ls "$SD"/reports/t3-*.html >/dev/null 2>&1 && ok "z5: 上限到達は短くても報告" || bad "z5" "out=$OUT"
+flag t4; FAKE_MODE=rephtml run t4 "$NOTS"
+ls "$SD"/reports/t4-*.html >/dev/null 2>&1 && ok "z6: timestamp 無しは報告 (安全側)" || bad "z6" "out=$OUT"
+flag t5; STOP_GUARD_REPORT_MIN_SECONDS=0 FAKE_MODE=rephtml run t5 "$SHORT"
+ls "$SD"/reports/t5-*.html >/dev/null 2>&1 && ok "z7: MIN_SECONDS=0 なら短くても報告" || bad "z7" "out=$OUT"
+# 開けた場合 / 開けなかった場合の両方でリンクが systemMessage に入る
+for mode in ok fail; do
+  flag "t6$mode"; FAKE_MODE=rephtml FAKE_OPEN=$mode run "t6$mode" "$LONG"
+  hf="$(ls "$SD"/reports/t6$mode-*.html 2>/dev/null | tail -n 1)"; msg="$(printf '%s' "$OUT" | jq -r .systemMessage 2>/dev/null)"
+  printf '%s' "$msg" | grep -q "\[$hf\](file://$hf)" && ok "z8: open=$mode でも systemMessage に Markdown リンク" || bad "z8" "mode=$mode msg=$msg"
+done
+# autonomous.sh off: 短ければ off だけ、長ければ報告を促す / 既存報告のリンク
+SID=t7; OUT="$(AUTONOMOUS_TRANSCRIPT="$SHORT" auto off)"
+[ "$OUT" = "autonomous mode: off" ] && ok "z9: off (短い) は off だけ" || bad "z9" "out=$OUT"
+OUT="$(AUTONOMOUS_TRANSCRIPT="$LONG" auto off)"
+printf '%s' "$OUT" | grep -q 'report needed' && ok "z10: off (長く報告無し) は報告を促す" || bad "z10" "out=$OUT"
+SID=t2; : >"$OPEN_CALLS"; OUT="$(AUTONOMOUS_TRANSCRIPT="$LONG" FAKE_OPEN=fail auto off)"
+printf '%s' "$OUT" | grep -q '(file://' && ! printf '%s' "$OUT" | grep -q 'report needed' && ok "z11: off (長く報告あり) は既存報告のリンク" || bad "z11" "out=$OUT"
+SID=t7; OUT="$(AUTONOMOUS_TRANSCRIPT="$NOTS" auto off)"
+printf '%s' "$OUT" | grep -q 'report needed' && ok "z12: off (時間不明) は安全側で報告" || bad "z12" "out=$OUT"
+
 # ShellCheck を実行する (インストールされていれば)
 if command -v shellcheck >/dev/null 2>&1; then
-  if shellcheck "$GUARD" "$AUTO" "$HERE/../scripts/open-report.sh" "${BASH_SOURCE[0]}"; then ok "shellcheck"; else bad "shellcheck" "see output"; fi
+  if shellcheck "$GUARD" "$AUTO" "$HERE/../scripts/open-report.sh" "$TE" "${BASH_SOURCE[0]}"; then ok "shellcheck"; else bad "shellcheck" "see output"; fi
 else
   echo "SKIP: shellcheck not installed"
 fi

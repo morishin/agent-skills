@@ -25,9 +25,32 @@ case "$sid" in
   *[!A-Za-z0-9_-]*) echo "invalid CLAUDE_CODE_SESSION_ID; cannot manage autonomous mode" >&2; exit 1 ;;
 esac
 
+here="$(dirname "${BASH_SOURCE[0]}")"
+REPORT_MIN="${STOP_GUARD_REPORT_MIN_SECONDS:-600}"
+case "$REPORT_MIN" in ''|*[!0-9]*) REPORT_MIN=600 ;; esac
+
 dir="${TMPDIR:-/tmp}/autonomous-mode"
 flag="$dir/$sid.flag"
 count="$dir/$sid.count"
+
+# このセッションの最新の報告 (.md) を返す
+latest_report() {
+  local f latest=""
+  for f in "$dir"/reports/"$sid"-*.md; do
+    [ -f "$f" ] || continue
+    if [ -z "$latest" ] || [ "$f" -nt "$latest" ]; then latest="$f"; fi
+  done
+  printf '%s' "$latest"
+}
+
+# 現在のターンの transcript。AUTONOMOUS_TRANSCRIPT があればそれを使い、無ければ projects 配下から探す
+find_transcript() {
+  local t
+  if [ -n "${AUTONOMOUS_TRANSCRIPT:-}" ]; then printf '%s' "$AUTONOMOUS_TRANSCRIPT"; return; fi
+  for t in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/"$sid.jsonl"; do
+    [ -f "$t" ] && { printf '%s' "$t"; return; }
+  done
+}
 
 case "$cmd" in
   on)
@@ -41,7 +64,22 @@ case "$cmd" in
     echo off >"$flag" || exit 1
     echo 0 >"$count" || exit 1
     echo "autonomous mode: off"
-    echo "report dir: $dir/reports (file name: $sid-<epoch>.md / .html)"
+    # 長いターン (閾値以上、または経過時間が不明) の場合だけ報告を扱う。短ければここまで
+    elapsed="$("$here/turn-elapsed.sh" "$(find_transcript)" 2>/dev/null)"
+    case "$elapsed" in
+      ''|*[!0-9]*) long=1 ;;
+      *) if [ "$elapsed" -ge "$REPORT_MIN" ]; then long=1; else long=0; fi ;;
+    esac
+    if [ "$long" -eq 1 ]; then
+      latest="$(latest_report)"
+      if [ -n "$latest" ] && [ -f "${latest%.md}.html" ]; then
+        echo "report (HTML): ${latest%.md}.html"
+        "$here/open-report.sh" "${latest%.md}.html" 2>/dev/null
+      else
+        echo "report needed: no report for this session yet"
+        echo "report dir: $dir/reports (file name: $sid-<epoch>.md / .html)"
+      fi
+    fi
     ;;
   status)
     created=""
@@ -59,18 +97,16 @@ case "$cmd" in
     printf 'autonomous mode: on (remaining %dh%02dm)\n' $((remain / 3600)) $((remain % 3600 / 60))
     ;;
   report)
-    latest=""
-    for f in "$dir"/reports/"$sid"-*.md; do
-      [ -f "$f" ] || continue
-      if [ -z "$latest" ] || [ "$f" -nt "$latest" ]; then latest="$f"; fi
-    done
+    latest="$(latest_report)"
     if [ -n "$latest" ]; then
-      # 本文は出さない。全文は保存先のファイルにだけある
+      # 本文は出さない。全文は保存先のファイルにだけある。閾値に関係なく常に最新の場所とリンクを出す
       html="${latest%.md}.html"
       echo "report (Markdown): $latest"
       if [ -f "$html" ]; then
         echo "report (HTML): $html"
-        "$(dirname "${BASH_SOURCE[0]}")/open-report.sh" "$html" 2>/dev/null
+        "$here/open-report.sh" "$html" 2>/dev/null
+      else
+        echo "報告書 (Markdown): [$latest](file://$latest)"
       fi
     else
       echo "no report"
