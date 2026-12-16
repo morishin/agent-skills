@@ -22,6 +22,7 @@ cat >/dev/null
 case "${FAKE_MODE:-ok}" in
   ok)   echo '{"ok": true}' ;;
   rephtml) echo '{"ok": true, "report": "## 結論\nmd", "report_html": "<h2>結論</h2><p>HTML本文</p>"}' ;;
+  replink) echo '{"ok": true, "report": "PR [web #51673](https://github.com/o/r/pull/51673) と https://example.com/x を作成"}' ;;
   rep)  echo '{"ok": true, "report": "## 結論\n完了しました"}' ;;
   repfence) printf '%s\n' '```json' '{"ok": true, "report": "## 結論\nfence OK"}' '```' ;;
   ngrep) echo '{"ok": false, "reason": "残り", "report": "## 結論\n途中"}' ;;
@@ -228,6 +229,14 @@ OUT="$(FAKE_OPEN=fail auto report)"; RC=$?
 # w: 空白を含むパスは URL エンコードされる
 OUT="$("$HERE/../scripts/open-report.sh" "/tmp/a b/x.html")"
 printf '%s' "$OUT" | grep -q 'file:///tmp/a%20b/x.html' && ok "w: file:// は URL エンコード" || bad "w" "out=$OUT"
+
+# x: PR 番号の Markdown リンクと素の URL が HTML でリンクになる (二重リンクにならない)
+flag sy; FAKE_MODE=replink FAKE_OPEN=ok run sy
+hf="$(ls "$SD"/reports/sy-*.html 2>/dev/null | tail -n 1)"
+if [ -n "$hf" ] && grep -q '<a href="https://github.com/o/r/pull/51673">web #51673</a>' "$hf" \
+   && grep -q '<a href="https://example.com/x">https://example.com/x</a>' "$hf" && ! grep -q '<a href="<a' "$hf" \
+   && [ "$(grep -o 'pull/51673' "$hf" | wc -l | tr -d ' ')" = 1 ]; then ok "x: PR 番号リンクと URL が HTML でリンク"; else bad "x" "$(cat "$hf")"; fi
+grep -q 'owner/repo#51673' "$GUARD" && grep -q '素の #番号' "$GUARD" && ok "y: judge プロンプトに PR リンク指示" || bad "y" "prompt"
 
 # ShellCheck を実行する (インストールされていれば)
 if command -v shellcheck >/dev/null 2>&1; then

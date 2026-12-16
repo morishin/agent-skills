@@ -65,6 +65,7 @@ prompt="$(printf '%s\n' \
   "作業内容の把握が必要なら、Read ツールで次の transcript (JSONL) を読んでよい: $transcript" \
   '完了(ok: true)の場合は、人間向けの簡潔な報告を report フィールド (Markdown 文字列) と report_html フィールド (同じ内容の HTML 本文) に入れてください。report_html は <body> の中身だけの断片で、<html>/<head>/<script>/外部リソースは含めないこと。構成は次の順で、表・箇条書き・短文を使い、長い説明は書かないこと。' \
   '1. 結論 (1〜2 文) / 2. 完了した作業 (表: 項目 | 結果) / 3. 変更ファイル (表: ファイル | 内容) / 4. 検証結果 (箇条書き。テストを実行したなら件数と結果) / 5. 残課題 (箇条書き。無ければ「なし」) / 6. 判断が必要な点 (箇条書き。無ければ省略)' \
+  'PR や Issue に言及するときは、必ず完全な URL を付けた Markdown リンクにすること (例: [web #51673](https://github.com/<owner>/<repo>/pull/51673))。素の #番号 は使わない。URL は transcript を Read ツールで読んで確認できたもの (gh pr create の出力など) だけを使い、確認できない場合は番号と repo 名だけを書くこと (例: owner/repo#51673)。report_html でも同じ内容を <a href> のリンクにすること。' \
   '出力は JSON のみ。次のどちらかの形式で、他の文字は一切出力しないこと。' \
   '{"ok": true, "report": "Markdown 報告", "report_html": "<h2>結論</h2>..."}' \
   '{"ok": false, "reason": "残っている作業"}' \
@@ -94,6 +95,15 @@ verdict="$(printf '%s' "$raw" | jq -c 'select(type == "object" and (.ok | type) 
 [ -n "$verdict" ] || exit 0
 
 # 報告を保存し、systemMessage で表示する (stderr にも保存先を出す)
+# HTML 断片の中の Markdown リンクと素の http(s) URL をリンクにする (既存の <a> はそのまま)。perl が無ければ何もしない
+linkify() {
+  if command -v perl >/dev/null 2>&1; then
+    perl -pe 's{\[([^\]]+)\]\((https?://[^)\s]+)\)}{<a href="$2">$1</a>}g; s{(?<![">=\x27(/])(https?://[^\s<"\x27)]+)}{<a href="$1">$1</a>}g'
+  else
+    cat
+  fi
+}
+
 emit_report() { # $1=Markdown $2=HTML 本文 (空なら Markdown をエスケープして <pre> に入れる) $3=1 行の要約
   # 会話には本文を出さず、要約とリンクだけを systemMessage に出す。全文はファイルにだけ残す。
   local dir="$state_dir/reports" base f h body note
@@ -105,6 +115,8 @@ emit_report() { # $1=Markdown $2=HTML 本文 (空なら Markdown をエスケー
   if [ -z "$body" ]; then
     body="<pre style=\"white-space:pre-wrap\">$(printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')</pre>"
   fi
+  body="$(printf '%s' "$body" | linkify)"
+
   printf '%s\n' '<!doctype html><html lang="ja"><head><meta charset="utf-8">' \
     '<meta http-equiv="Content-Security-Policy" content="default-src '"'none'"'; style-src '"'unsafe-inline'"'; img-src data:">' \
     '<title>autonomous-mode report</title>' \
